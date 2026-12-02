@@ -1,0 +1,113 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 94dd35566019145a6a4704b47f8c284e, type: 3}
+  m_Name: Level_04
+  m_EditorClassIdentifier: Assembly-CSharp::LevelData
+  levelNumber: 4
+  vehicles:
+  - type: 1
+    color: 5
+    heading: 1
+    cell: {x: 12, y: 0}
+  - type: 2
+    color: 5
+    heading: 0
+    cell: {x: 14, y: 6}
+  - type: 1
+    color: 1
+    heading: 1
+    cell: {x: 10, y: 14}
+  - type: 0
+    color: 6
+    heading: 3
+    cell: {x: 0, y: 4}
+  - type: 0
+    color: 5
+    heading: 0
+    cell: {x: 0, y: 15}
+  - type: 0
+    color: 5
+    heading: 3
+    cell: {x: 3, y: 14}
+  - type: 1
+    color: 3
+    heading: 1
+    cell: {x: 10, y: 4}
+  - type: 0
+    color: 4
+    heading: 1
+    cell: {x: 13, y: 2}
+  - type: 1
+    color: 1
+    heading: 1
+    cell: {x: 8, y: 2}
+  - type: 1
+    color: 1
+    heading: 3
+    cell: {x: 8, y: 16}
+  - type: 0
+    color: 5
+    heading: 0
+    cell: {x: 10, y: 11}
+  - type: 1
+    color: 4
+    heading: 2
+    cell: {x: 12, y: 7}
+  - type: 1
+    color: 4
+    heading: 0
+    cell: {x: 10, y: 6}
+  - type: 0
+    color: 3
+    heading: 1
+    cell: {x: 8, y: 0}
+  - type: 0
+    color: 2
+    heading: 1
+    cell: {x: 5, y: 0}
+  - type: 2
+    color: 3
+    heading: 1
+    cell: {x: 4, y: 12}
+  - type: 0
+    color: 1
+    heading: 2
+    cell: {x: 8, y: 7}
+  - type: 0
+    color: 6
+    heading: 0
+    cell: {x: 4, y: 8}
+  - type: 0
+    color: 2
+    heading: 2
+    cell: {x: 4, y: 5}
+  - type: 1
+    color: 5
+    heading: 0
+    cell: {x: 6, y: 8}
+  - type: 0
+    color: 4
+    heading: 1
+    cell: {x: 1, y: 8}
+  - type: 0
+    color: 0
+    heading: 0
+    cell: {x: 0, y: 1}
+  - type: 2
+    color: 0
+    heading: 0
+    cell: {x: 6, y: 3}
+  - type: 0
+    color: 0
+    heading: 0
+    cell: {x: 2, y: 0}
+  passengers: 05000000010000000100000005000000010000000500000005000000050000000500000005000000010000000100000005000000050000000500000005000000050000000500000005000000010000000500000005000000060000000500000005000000050000000500000005000000050000000500000005000000060000000600000006000000030000000100000003000000010000000100000003000000010000000100000004000000030000000300000003000000040000000100000004000000040000000500000004000000040000000100000001000000040000000500000004000000050000000100000001000000040000000400000001000000050000000100000003000000030000000200000004000000020000000200000002000000040000000400000004000000030000000300000004000000040000000300000003000000010000000100000003000000060000000600000001000000010000000300000003000000060000000300000006000000030000000300000003000000030000000400000004000000050000000400000005000000020000000400000005000000050000000200000002000000050000000500000002000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000i
