@@ -34,6 +34,8 @@ public static class ColorPalette
 
 public static class VehicleSpecs
 {
+    public const float WheelRadius = 0.18f;
+
     public static int Capacity(VehicleType t) => t == VehicleType.Car ? 4 : t == VehicleType.Van ? 6 : 10;
 
     /// Length in lot cells; every vehicle is 2 cells wide.

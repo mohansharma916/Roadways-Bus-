@@ -49,6 +49,9 @@ public class PassengerQueueManager : MonoBehaviour
         Relayout(true);
     }
 
+    /// Waiting passengers' colors, front first (not those already running to a vehicle).
+    public List<VehicleColor> Colors() => queue.ConvertAll(p => p.color);
+
     public bool FrontRowHas(VehicleColor c)
     {
         for (int i = 0; i < Mathf.Min(Lanes, queue.Count); i++)

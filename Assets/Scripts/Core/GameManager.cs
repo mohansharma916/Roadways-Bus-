@@ -7,8 +7,6 @@ using UnityEngine.SceneManagement;
 
 public class GameManager : MonoBehaviour
 {
-    public enum Sfx { Tap, Bump, Pop, Depart, Win, Lose }
-
     public static GameManager Instance { get; private set; }
 
     public LevelLoader loader;
@@ -16,7 +14,7 @@ public class GameManager : MonoBehaviour
     public PassengerQueueManager queue;
     public GameHUDController hud;
     public Camera cam;
-    public ParticleSystem confettiPrefab, impactPrefab;
+    public ParticleSystem confettiPrefab, impactPrefab, dustPrefab;
 
     [Header("Camera framing (FOV and pitch stay fixed; height and depth fit the screen)")]
     public float arenaHalfWidth = 6.2f;
@@ -43,18 +41,12 @@ public class GameManager : MonoBehaviour
         private set { PlayerPrefs.SetInt("coins", value); hud.SetCoins(value); }
     }
 
-    public bool SoundOn
-    {
-        get => PlayerPrefs.GetInt("sound", 1) == 1;
-        private set { PlayerPrefs.SetInt("sound", value ? 1 : 0); AudioListener.volume = value ? 1f : 0f; }
-    }
-
     readonly List<VehicleController> vehicles = new List<VehicleController>();
     int slotMask, boostersUsed;
     bool revived, losePending;
     Vector2Int framedFor;
-    AudioSource audioSource;
-    AudioClip[] clips;
+
+    const string LevelKey = "CurrentLevelIndex";   // 0-based; LevelNumber is 1-based
 
     void Awake()
     {
@@ -65,10 +57,7 @@ public class GameManager : MonoBehaviour
         Input.simulateMouseWithTouches = false;   // touches and mouse each take their own path below
         VehicleMask = LayerMask.GetMask("Vehicle");
         slotMask = LayerMask.GetMask("Slot");
-        LevelNumber = Mathf.Max(1, PlayerPrefs.GetInt("level", 1));
-        AudioListener.volume = SoundOn ? 1f : 0f;
-        audioSource = gameObject.AddComponent<AudioSource>();
-        clips = BuildSounds();
+        LevelNumber = Mathf.Max(0, PlayerPrefs.GetInt(LevelKey, 0)) + 1;
     }
 
     void Start()
@@ -131,7 +120,7 @@ public class GameManager : MonoBehaviour
         }
         Coins -= slots.unlockCost;
         slots.Unlock(slot);
-        PlaySfx(Sfx.Pop);
+        SoundManager.Instance.PlayBoosterSfx();
     }
 
     // ---------- flow ----------
@@ -169,7 +158,7 @@ public class GameManager : MonoBehaviour
         losePending = false;
         if (State != GameState.Playing || AnythingMoving() || !IsOutOfSpace()) yield break;
         State = GameState.Lost;
-        PlaySfx(Sfx.Lose);
+        SoundManager.Instance.PlayLoseSfx();
         hud.ShowLose(!revived && slots.HasLockedSlot);
     }
 
@@ -180,9 +169,10 @@ public class GameManager : MonoBehaviour
         int stars = helps == 0 ? 3 : helps == 1 ? 2 : 1;
         int reward = 20 + stars * 10;
         Coins += reward;
-        PlayerPrefs.SetInt("level", LevelNumber + 1);
+        PlayerPrefs.SetInt(LevelKey, LevelNumber);   // the next level's index
         PlayerPrefs.Save();
-        PlaySfx(Sfx.Win);
+        SoundManager.Instance.PlayWinSfx();
+        HapticManager.HeavySuccess();
         SpawnConfetti(new Vector3(-2.5f, 3f, 3f));
         SpawnConfetti(new Vector3(2.5f, 3f, 3f));
         yield return new WaitForSeconds(0.6f);
@@ -198,7 +188,7 @@ public class GameManager : MonoBehaviour
 
     public void RestartLevel() => SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
 
-    public void NextLevel() => RestartLevel();   // the level number was already advanced on win
+    public void NextLevel() => RestartLevel();   // the level index was already advanced on win; the loader finds it
 
     public void SetPaused(bool paused)
     {
@@ -210,14 +200,22 @@ public class GameManager : MonoBehaviour
 
     public void ToggleSound()
     {
-        SoundOn = !SoundOn;
-        hud.SetSoundLabel(SoundOn);
+        SoundManager.SoundOn = !SoundManager.SoundOn;
+        hud.SetSoundLabel(SoundManager.SoundOn);
+    }
+
+    public void ToggleHaptics()
+    {
+        HapticManager.Enabled = !HapticManager.Enabled;
+        hud.SetHapticsLabel(HapticManager.Enabled);
+        HapticManager.LightImpact();   // a tick confirms they're back on
     }
 
     public void Revive()
     {
         if (State != GameState.Lost || revived || !slots.UnlockNextLocked()) return;
         revived = true;
+        SoundManager.Instance.PlayBoosterSfx();
         State = GameState.Playing;
         hud.HideLose();
         queue.TriggerBoardingCheck();
@@ -268,7 +266,7 @@ public class GameManager : MonoBehaviour
     {
         SetBoosterCount(b, BoosterCount(b) - 1);
         boostersUsed++;
-        PlaySfx(Sfx.Pop);
+        SoundManager.Instance.PlayBoosterSfx();
     }
 
     void ActivateVip()
@@ -300,27 +298,47 @@ public class GameManager : MonoBehaviour
         hud.RefreshBoosters();
     }
 
-    /// Jumble booster: shuffles colors among lot vehicles of the same type, so every color keeps
-    /// exactly the seats its passengers need.
+    /// Shuffle booster: swaps colors among lot vehicles of the same type, so every color keeps exactly the
+    /// seats its passengers need, and keeps only a recoloring that the rules replay can still finish.
     bool Shuffle()
     {
-        bool any = false;
-        foreach (VehicleType t in Enum.GetValues(typeof(VehicleType)))
+        var lot = vehicles.FindAll(v => v.CurrentState == VehicleController.State.InLot || v.CurrentState == VehicleController.State.Bumping);
+        var parked = new List<(VehicleColor color, int free)>();
+        foreach (var v in slots.Occupants)
+            if (v.CurrentState != VehicleController.State.Departing && v.FreeSeats > 0) parked.Add((v.Color, v.FreeSeats));
+        var waiting = queue.Colors();
+
+        for (int attempt = 0; attempt < 40; attempt++)
         {
-            var group = vehicles.FindAll(v => v.type == t && v.CurrentState == VehicleController.State.InLot);
-            if (group.Count < 2) continue;
-            var colors = group.ConvertAll(v => v.Color);
-            for (int i = colors.Count - 1; i > 0; i--)
+            var colors = lot.ConvertAll(v => v.Color);
+            foreach (VehicleType t in Enum.GetValues(typeof(VehicleType)))
             {
-                int j = UnityEngine.Random.Range(0, i + 1);
-                (colors[i], colors[j]) = (colors[j], colors[i]);
+                var same = new List<int>();
+                for (int i = 0; i < lot.Count; i++) if (lot[i].type == t) same.Add(i);
+                for (int i = same.Count - 1; i > 0; i--)
+                {
+                    int j = UnityEngine.Random.Range(0, i + 1);
+                    (colors[same[i]], colors[same[j]]) = (colors[same[j]], colors[same[i]]);
+                }
             }
-            for (int i = 0; i < group.Count; i++)
-                group[i].Repaint(colors[i], (group[i].transform.position.z - Board.Bottom) * 0.025f);
-            any = true;
+
+            bool changed = false;
+            var entries = new List<LevelData.VehicleEntry>();
+            for (int i = 0; i < lot.Count; i++)
+            {
+                changed |= colors[i] != lot[i].Color;
+                var e = lot[i].Entry;
+                e.color = colors[i];
+                entries.Add(e);
+            }
+            if (!changed || !ProceduralLevelGenerator.Simulate(entries, waiting, parked, slots.OpenCount)) continue;
+
+            for (int i = 0; i < lot.Count; i++)
+                lot[i].Repaint(colors[i], (lot[i].transform.position.z - Board.Bottom) * 0.025f);
+            return true;
         }
-        if (!any) hud.ShowToast("Nothing to shuffle");
-        return any;
+        hud.ShowToast(lot.Count < 2 ? "Nothing to shuffle" : "No safe shuffle right now");
+        return false;
     }
 
     // ---------- effects ----------
@@ -329,35 +347,7 @@ public class GameManager : MonoBehaviour
 
     public void SpawnImpact(Vector3 at) => Instantiate(impactPrefab, at, Quaternion.identity);
 
-    public void PlaySfx(Sfx s) => audioSource.PlayOneShot(clips[(int)s]);
-
-    static AudioClip[] BuildSounds() => new[]
-    {
-        Tone(900f, 1200f, 0.05f, 0.25f),   // Tap
-        Tone(180f, 90f, 0.12f, 0.5f),      // Bump
-        Tone(620f, 1050f, 0.07f, 0.3f),    // Pop
-        Tone(260f, 520f, 0.3f, 0.3f),      // Depart
-        Tone(520f, 1560f, 0.6f, 0.35f),    // Win
-        Tone(400f, 150f, 0.5f, 0.35f),     // Lose
-    };
-
-    static AudioClip Tone(float fromHz, float toHz, float seconds, float volume)
-    {
-        const int rate = 44100;
-        int n = Mathf.CeilToInt(rate * seconds);
-        var data = new float[n];
-        float phase = 0f;
-        for (int i = 0; i < n; i++)
-        {
-            float t = i / (float)n;
-            phase += 2f * Mathf.PI * Mathf.Lerp(fromHz, toHz, t) / rate;
-            float envelope = Mathf.Min(1f, i / 120f) * (1f - t) * (1f - t);
-            data[i] = (Mathf.Sin(phase) + 0.3f * Mathf.Sin(phase * 2f)) * volume * envelope;
-        }
-        var clip = AudioClip.Create("sfx", n, 1, rate, false);
-        clip.SetData(data, 0);
-        return clip;
-    }
+    public void SpawnDust(Vector3 at) => Instantiate(dustPrefab, at, Quaternion.identity);
 
     // ---------- camera ----------
 

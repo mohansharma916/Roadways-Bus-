@@ -1,6 +1,5 @@
 using System.Collections;
 using System.Collections.Generic;
-using TMPro;
 using UnityEngine;
 
 public class VehicleController : MonoBehaviour
@@ -10,10 +9,12 @@ public class VehicleController : MonoBehaviour
     public VehicleType type;
     [Tooltip("Child that takes punches and bounces, so the root keeps its grid pose.")] public Transform visual;
     public Renderer bodyRenderer;
-    public TextMeshPro counter;
+    public SeatCounterUI seatCounter;
+    public Transform[] wheels;
     public BoxCollider box;
 
     public VehicleColor Color { get; private set; }
+    public LevelData.VehicleEntry Entry { get; private set; }
     public State CurrentState { get; private set; }
     public int Capacity => VehicleSpecs.Capacity(type);
     public int Boarded { get; private set; }
@@ -32,22 +33,28 @@ public class VehicleController : MonoBehaviour
         }
     }
 
-    Vector3 lotPosition;
+    Vector3 RearPosition => transform.position - transform.forward * (VehicleSpecs.BodySize(type).z * 0.45f);
 
-    public void Init(VehicleColor color)
+    Vector3 lotPosition, lastPosition;
+    float wheelAngle;
+
+    public void Init(LevelData.VehicleEntry entry)
     {
-        SetColor(color);
-        lotPosition = transform.position;
-        counter.gameObject.SetActive(false);
+        Entry = entry;
+        SetColor(entry.color);
+        lotPosition = lastPosition = transform.position;
+        seatCounter.gameObject.SetActive(false);
     }
 
     public void SetColor(VehicleColor color)
     {
         Color = color;
-        ColorPalette.Apply(bodyRenderer, ColorPalette.Get(color));
+        var tint = ColorPalette.Get(color);
+        ColorPalette.Apply(bodyRenderer, tint);
+        seatCounter.SetColor(tint);
     }
 
-    /// Jumble booster: recolor with a pop that ripples across the lot.
+    /// Shuffle booster: recolor with a pop that ripples across the lot.
     public void Repaint(VehicleColor color, float delay)
     {
         SetColor(color);
@@ -58,7 +65,8 @@ public class VehicleController : MonoBehaviour
     {
         if (CurrentState != State.InLot) return;
         var gm = GameManager.Instance;
-        gm.PlaySfx(GameManager.Sfx.Tap);
+        SoundManager.Instance.PlayTapSfx();
+        HapticManager.LightImpact();
         if (gm.IsVipModeActive) { FlyToVip(); return; }
 
         var half = new Vector3(box.size.x * 0.45f, box.size.y * 0.4f, box.size.z * 0.5f);
@@ -81,7 +89,8 @@ public class VehicleController : MonoBehaviour
             visual.DOPunchRotation(new Vector3(-9f, 0f, 0f), 0.3f);
             if (other != null) other.visual.DOPunchScale(new Vector3(0.08f, -0.08f, 0.08f), 0.3f);
             GameManager.Instance.SpawnImpact(contact);
-            GameManager.Instance.PlaySfx(GameManager.Sfx.Bump);
+            SoundManager.Instance.PlayBlockedBumpSfx();
+            HapticManager.MediumImpact();
             transform.DOMove(lotPosition, 0.16f).SetEase(Ease.OutBack).OnComplete(() => CurrentState = State.InLot);
         });
     }
@@ -174,8 +183,9 @@ public class VehicleController : MonoBehaviour
     {
         CurrentState = State.Parked;
         visual.DOPunchScale(new Vector3(0.06f, -0.1f, 0.06f), 0.35f);
-        counter.gameObject.SetActive(true);
-        UpdateCounter();
+        GameManager.Instance.SpawnDust(RearPosition);
+        SoundManager.Instance.PlayParkSfx();
+        seatCounter.Show(Capacity - Boarded);
         GameManager.Instance.Queue.TriggerBoardingCheck();
     }
 
@@ -185,13 +195,12 @@ public class VehicleController : MonoBehaviour
     {
         Boarded++;
         visual.DOPunchScale(new Vector3(0.14f, 0.16f, 0.14f), 0.25f);
-        UpdateCounter();
-        GameManager.Instance.PlaySfx(GameManager.Sfx.Pop);
+        seatCounter.SetEmptySeats(Capacity - Boarded);
+        SoundManager.Instance.PlayBoardPassengerSfx();
+        HapticManager.LightImpact();
         if (Boarded >= Capacity) StartCoroutine(Depart());
         else GameManager.Instance.Queue.TriggerBoardingCheck();
     }
-
-    void UpdateCounter() => counter.text = $"{Boarded}/{Capacity}";
 
     IEnumerator Depart()
     {
@@ -200,9 +209,11 @@ public class VehicleController : MonoBehaviour
 
         var gm = GameManager.Instance;
         gm.SpawnConfetti(transform.position + Vector3.up * 1.2f);
-        gm.PlaySfx(GameManager.Sfx.Depart);
+        gm.SpawnDust(RearPosition);
+        SoundManager.Instance.PlayVehicleFullSfx();
+        HapticManager.HeavySuccess();
         gm.Slots.Release(Slot);
-        counter.gameObject.SetActive(false);
+        seatCounter.Hide();
 
         Vector3 p = transform.position;
         float side = p.x <= 0f ? -1f : 1f;
@@ -217,8 +228,15 @@ public class VehicleController : MonoBehaviour
         gm.Queue.TriggerBoardingCheck();
     }
 
-    void LateUpdate()
+    /// Wheels roll by the distance driven along the vehicle's heading.
+    void Update()
     {
-        if (counter.gameObject.activeSelf) counter.transform.rotation = GameManager.Instance.cam.transform.rotation;
+        Vector3 p = transform.position;
+        float moved = Vector3.Dot(p - lastPosition, transform.forward);
+        lastPosition = p;
+        if (Mathf.Abs(moved) < 1e-5f) return;
+        wheelAngle = (wheelAngle + moved / VehicleSpecs.WheelRadius * Mathf.Rad2Deg) % 360f;
+        var spin = Quaternion.Euler(wheelAngle, 0f, 0f);
+        foreach (var w in wheels) w.localRotation = spin;
     }
 }

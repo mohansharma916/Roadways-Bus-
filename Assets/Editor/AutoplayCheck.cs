@@ -4,18 +4,20 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 
-/// Play-test every level through the real game code:
+/// Play-test the 30 baked levels plus one generated at runtime, through the real game code:
 ///   Unity -batchmode -projectPath . -executeMethod AutoplayCheck.Run -logFile Logs/autoplay.log
-/// Level 1 also spends Shuffle and VIP, level 3 spends Sort; level 2 first parks vehicles in a bad order until the
-/// "out of space" popup shows, revives, then restarts. Otherwise vehicles are tapped in their LevelData
+/// Level 1 also spends Shuffle and VIP, level 4 spends Sort; level 12 first parks vehicles in a bad order until
+/// the "out of space" popup shows, revives, then restarts. Otherwise vehicles are tapped in their LevelData
 /// (winning) order whenever a bay is free, at 3x speed. Exits 0 when all levels are won, 1 on an
-/// unexpected loss, a bump, a stall or a failed check. Saves 720x1600 captures to Logs/.
+/// unexpected loss, a bump, a stall or a failed check. Saves 720x1600 captures of a few levels to Logs/.
 /// Resets this project's PlayerPrefs (level, coins, boosters).
 [InitializeOnLoad]
 public static class AutoplayCheck
 {
     const string ActiveKey = "AutoplayCheck.Active";
     const float Speed = 3f, StallSeconds = 120f;
+    const int SortLevel = 4, ProvokeLevel = 12, LastLevel = 31;   // 31 is past the baked set: generated in game
+    static readonly int[] CaptureLevels = { 1, 4, 12, 26, 31 };
 
     static GameManager attempt;            // a new GameManager means a new level attempt
     static double start, lastTap;
@@ -68,18 +70,21 @@ public static class AutoplayCheck
         }
         if (done) return;
 
-        if (shots == 0 && now - start > 0.5) { Capture(gm, $"Logs/shot_level{level}_start.png"); shots++; }
-        if (shots == 1 && now - start > 4.0) { Capture(gm, $"Logs/shot_level{level}_play.png"); shots++; }
+        if (System.Array.IndexOf(CaptureLevels, level) >= 0)
+        {
+            if (shots == 0 && now - start > 0.5) { Capture(gm, $"Logs/shot_level{level}_start.png"); shots++; }
+            if (shots == 1 && now - start > 4.0) { Capture(gm, $"Logs/shot_level{level}_play.png"); shots++; }
+        }
 
-        bool provoking = level == 2 && !loseChecked;
+        bool provoking = level == ProvokeLevel && !loseChecked;
         if (gm.State == GameState.Won)
         {
             done = true;
-            if (provoking) { Fail("level 2 was won while trying to run out of space"); return; }
+            if (provoking) { Fail($"level {level} was won while trying to run out of space"); return; }
             if (level == 1 && !CheckSpent(gm, BoosterType.Shuffle, BoosterType.Vip)) return;
-            if (level == 3 && !CheckSpent(gm, BoosterType.Sort)) return;
-            Debug.Log($"[Autoplay] Level {level} won in {now - start:0.0}s");
-            if (level >= 5) Finish(0);
+            if (level == SortLevel && !CheckSpent(gm, BoosterType.Sort)) return;
+            Debug.Log($"[Autoplay] Level {level} won in {now - start:0.0}s ({gm.loader.Current.vehicles.Count} vehicles)");
+            if (level >= LastLevel) Finish(0);
             else gm.NextLevel();
             return;
         }
@@ -105,7 +110,7 @@ public static class AutoplayCheck
         }
 
         if (level == 1) UseShuffleAndVip(gm, now);
-        if (level == 3) UseSort(gm);
+        if (level == SortLevel) UseSort(gm);
         if (now - lastTap < 0.12 || !gm.Slots.HasFreeSlot) return;
 
         if (provoking)
@@ -165,15 +170,15 @@ public static class AutoplayCheck
 
     static void CheckReviveThenRestart(GameManager gm, double now)
     {
-        Debug.Log($"[Autoplay] Level 2 ran out of space after {now - start:0.0}s (expected)");
-        Capture(gm, "Logs/shot_level2_lost.png");
+        Debug.Log($"[Autoplay] Level {gm.LevelNumber} ran out of space after {now - start:0.0}s (expected)");
+        Capture(gm, $"Logs/shot_level{gm.LevelNumber}_lost.png");
         gm.Revive();
         if (gm.State != GameState.Playing || !gm.Slots.HasFreeSlot)
         {
             Fail("revive did not reopen play with a free bay");
             return;
         }
-        Debug.Log("[Autoplay] Revive opened a bay; restarting level 2 to play it properly");
+        Debug.Log($"[Autoplay] Revive opened a bay; restarting level {gm.LevelNumber} to play it properly");
         loseChecked = true;
         gm.RestartLevel();
     }

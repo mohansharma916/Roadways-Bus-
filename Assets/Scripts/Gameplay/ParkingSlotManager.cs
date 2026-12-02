@@ -46,6 +46,7 @@ public class ParkingSlotManager : MonoBehaviour
 
     public bool HasFreeSlot => slots.Exists(s => s.IsFree);
     public bool HasLockedSlot => slots.Exists(s => s.locked);
+    public int OpenCount => slots.FindAll(s => !s.locked).Count;
 
     public IEnumerable<VehicleController> Occupants
     {

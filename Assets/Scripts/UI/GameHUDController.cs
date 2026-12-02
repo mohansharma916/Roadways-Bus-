@@ -34,8 +34,8 @@ public class GameHUDController : MonoBehaviour
     public TMP_Text victoryTitle, victoryReward;
     public Image[] stars;
     public Color starOn = new Color(1f, 0.79f, 0.24f), starOff = new Color(0.79f, 0.82f, 0.88f);
-    public Button nextButton, reviveButton, retryButton, resumeButton, pauseRestartButton, soundButton;
-    public TMP_Text soundLabel;
+    public Button nextButton, reviveButton, retryButton, resumeButton, pauseRestartButton, soundButton, hapticsButton;
+    public TMP_Text soundLabel, hapticsLabel;
 
     GameManager gm;
     Tween toastTween, vipGlow;
@@ -54,13 +54,15 @@ public class GameHUDController : MonoBehaviour
         Bind(resumeButton, () => gm.SetPaused(false));
         Bind(pauseRestartButton, () => gm.RestartLevel());
         Bind(soundButton, () => gm.ToggleSound());
+        Bind(hapticsButton, () => gm.ToggleHaptics());
 
         victoryPanel.SetActive(false);
         losePanel.SetActive(false);
         pausePanel.SetActive(false);
         toastText.alpha = 0f;
         foreach (var card in new[] { vipCard, sortCard, shuffleCard }) card.highlight.gameObject.SetActive(false);
-        SetSoundLabel(gm.SoundOn);
+        SetSoundLabel(SoundManager.SoundOn);
+        SetHapticsLabel(HapticManager.Enabled);
     }
 
     // Tall phones give the canvas less than 1080 units of width at Match 0.5: shrink the bar to fit.
@@ -87,6 +89,8 @@ public class GameHUDController : MonoBehaviour
     public void SetCoins(int coins) => coinText.text = coins.ToString();
 
     public void SetSoundLabel(bool on) => soundLabel.text = on ? "Sound: On" : "Sound: Off";
+
+    public void SetHapticsLabel(bool on) => hapticsLabel.text = on ? "Haptics: On" : "Haptics: Off";
 
     public void RefreshBoosters()
     {

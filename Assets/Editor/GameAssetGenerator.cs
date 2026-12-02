@@ -20,7 +20,8 @@ public static class GameAssetGenerator
 {
     public const string ScenePath = "Assets/Scenes/MainGame.unity";
     const string MatDir = "Assets/Materials", PrefabDir = "Assets/Prefabs", MeshDir = "Assets/Prefabs/Meshes",
-        SpriteDir = "Assets/Sprites", LevelDir = "Assets/Levels", SettingsDir = "Assets/Settings";
+        SpriteDir = "Assets/Sprites", LevelDir = "Assets/Resources/Levels", SettingsDir = "Assets/Settings";
+    const int BakedLevelCount = 30;
     const string FontPath = "Assets/TextMesh Pro/Resources/Fonts & Materials/LiberationSans SDF.asset";
     const int VehicleLayer = 8, SlotLayer = 9;
 
@@ -49,21 +50,28 @@ public static class GameAssetGenerator
         var sprites = CreateSprites();
 
         var stickman = BuildStickman(mats);
-        var car = BuildVehicle(VehicleType.Car, mats, font, outlineFont);
-        var van = BuildVehicle(VehicleType.Van, mats, font, outlineFont);
-        var bus = BuildVehicle(VehicleType.Bus, mats, font, outlineFont);
+        var wheel = BuildWheelMesh();
+        var car = BuildVehicle(VehicleType.Car, mats, wheel, sprites, font, outlineFont);
+        var van = BuildVehicle(VehicleType.Van, mats, wheel, sprites, font, outlineFont);
+        var bus = BuildVehicle(VehicleType.Bus, mats, wheel, sprites, font, outlineFont);
         var confetti = BuildConfetti(mats);
         var impact = BuildImpact(mats);
+        var dust = BuildDust(mats);
         var arena = BuildArena(mats, font);
-        var levels = BuildLevels();
+        BakeLevels();
 
-        BuildScene(arena, stickman, car, van, bus, confetti, impact, levels, sprites, font, outlineFont);
+        BuildScene(arena, stickman, car, van, bus, confetti, impact, dust, sprites, font, outlineFont);
+        ValidateWiring("Environment_Arena", "Stickman_Prefab", "Car_Prefab", "Van_Prefab", "Bus_Prefab");
         AssetDatabase.SaveAssets();
-        Debug.Log($"[BusJam] Generated assets, {levels.Length} levels and {ScenePath}");
+        Debug.Log($"[BusJam] Generated assets, {BakedLevelCount} verified levels and {ScenePath}");
     }
 
     /// Batch entry: Unity -batchmode -executeMethod GameAssetGenerator.BatchGenerate -quit
     public static void BatchGenerate() => GenerateAll();
+
+    /// Levels are baked as part of the full build, so this is the same pass under the name designers look for.
+    [MenuItem("Tools/BusJam/Bake 30 Verified Solvable Levels & Rebuild Scene")]
+    public static void BakeLevelsAndRebuildScene() => GenerateAll();
 
     [MenuItem("Tools/BusJam/Build Android APK")]
     public static void BuildAndroid()
@@ -165,14 +173,12 @@ public static class GameAssetGenerator
 
     class Mats
     {
-        public readonly Material toy, glass, rubber, white, marking, bayFill, lot, strip, track, curb, plaza, grass, leaf, trunk,
-            roofGlass, wood, gridLine, particles, yellow, signBlue;
+        public readonly Material toy, white, marking, bayFill, lot, strip, track, curb, plaza, grass, leaf, trunk,
+            roofGlass, wood, gridLine, particles, yellow, signBlue, coral, details, blobShadow, chevron;
 
         public Mats()
         {
             toy = Lit("ToyPlastic_Mat", Color.white, 0.65f, true);
-            glass = Lit("Glass_Mat", Hex("#242B38"), 0.85f);
-            rubber = Lit("Rubber_Mat", Hex("#1F2228"), 0.25f);
             white = Lit("WhitePlastic_Mat", Color.white, 0.6f);
             yellow = Lit("YellowPlastic_Mat", Hex("#FAD126"), 0.6f);
             signBlue = Lit("SignBlue_Mat", Hex("#2E8CFA"), 0.6f);
@@ -185,14 +191,51 @@ public static class GameAssetGenerator
             curb = Lit("Curb_Mat", Ground(Hex("#E6EAF2")), 0.2f);
             plaza = Lit("Plaza_Mat", Ground(Hex("#EDF0F7")), 0f);
             grass = Lit("Grass_Mat", Ground(Hex("#8FD872")), 0f);
-            leaf = Lit("Leaf_Mat", Hex("#46B85E"), 0.3f);
+            leaf = Lit("Leaf_Mat", Hex("#38B848"), 0.3f);
+            coral = Lit("UmbrellaCoral_Mat", Hex("#FF6F61"), 0.5f);
+            chevron = Unlit("Chevron_Mat", Hex("#FAD126"));
             trunk = Lit("Trunk_Mat", Hex("#9A6A45"), 0.2f);
             roofGlass = Lit("ShelterGlass_Mat", Hex("#5FB4F8"), 0.9f);
             wood = Lit("Bench_Mat", Hex("#D99A5A"), 0.35f);
             particles = new Material(Shader.Find("Universal Render Pipeline/Particles/Lit"));
             particles = SaveMaterial(particles, "Particles_Mat");
             particles.SetColor("_BaseColor", Color.white);
+
+            // vehicle trim: one material, finishes picked per texel (colour, smoothness, glow)
+            details = Lit("VehicleDetails_Mat", Color.white, 1f, true);   // _Smoothness scales the gloss map's alpha
+            details.SetTexture("_BaseMap", AtlasTexture("VehicleAtlas_Base", true, t => t.glows ? Color.black : Hex(t.color)));
+            details.SetTexture("_MetallicGlossMap", AtlasTexture("VehicleAtlas_Gloss", false, t => new Color(0f, 0f, 0f, t.smoothness)));
+            details.EnableKeyword("_METALLICSPECGLOSSMAP");
+            details.SetTexture("_EmissionMap", AtlasTexture("VehicleAtlas_Glow", true, t => t.glows ? Hex(t.color) : Color.black));
+            details.SetColor("_EmissionColor", Color.white);
+            details.EnableKeyword("_EMISSION");
+            details.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+            EditorUtility.SetDirty(details);
+
+            // soft round contact shadow under each stickman
+            var c = new Vector2(32f, 32f);
+            var blob = SaveTexture("BlobShadow", 64, (x, y) =>
+            {
+                float a = Mathf.Clamp01((1f - (new Vector2(x + 0.5f, y + 0.5f) - c).magnitude / 31f) / 0.6f);
+                return new Color(0f, 0f, 0f, a * a * (3f - 2f * a));
+            }, true, FilterMode.Bilinear);
+            blobShadow = Unlit("BlobShadow_Mat", new Color(0f, 0f, 0f, 0.25f));
+            blobShadow.SetTexture("_BaseMap", blob);
+            blobShadow.SetFloat("_Surface", 1f);
+            blobShadow.SetFloat("_Blend", 0f);
+            blobShadow.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+            blobShadow.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+            blobShadow.SetFloat("_SrcBlendAlpha", (float)BlendMode.One);
+            blobShadow.SetFloat("_DstBlendAlpha", (float)BlendMode.OneMinusSrcAlpha);
+            blobShadow.SetFloat("_ZWrite", 0f);
+            blobShadow.SetOverrideTag("RenderType", "Transparent");
+            blobShadow.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            blobShadow.renderQueue = (int)RenderQueue.Transparent;
+            EditorUtility.SetDirty(blobShadow);
         }
+
+        static Texture2D AtlasTexture(string name, bool srgb, Func<(string color, float smoothness, bool glows), Color> texel) =>
+            SaveTexture(name, 4, (x, y) => y * 4 + x < AtlasTexels.Length ? texel(AtlasTexels[y * 4 + x]) : Color.black, srgb, FilterMode.Point);
 
         static Material Lit(string name, Color c, float smoothness, bool instancing = false)
         {
@@ -221,6 +264,39 @@ public static class GameAssetGenerator
             Color sun = SunColor.linear * (SunIntensity * Mathf.Sin(SunEuler.x * Mathf.Deg2Rad));
             return new Color(s.r / (amb.r + sun.r), s.g / (amb.g + sun.g), s.b / (amb.b + sun.b)).gamma;
         }
+    }
+
+    // Vehicle detail atlas (4x4): one texel per finish, so all of a vehicle's trim draws with one material.
+    const int TxDark = 0, TxGlass = 1, TxChrome = 2, TxHubcap = 3, TxHeadlight = 4, TxTaillight = 5, TxTire = 6, TxWhite = 7;
+    static readonly (string color, float smoothness, bool glows)[] AtlasTexels =
+    {
+        ("#1B2230", 0.35f, false), ("#1E2430", 0.9f, false), ("#C9D1DC", 0.85f, false), ("#F5F7FA", 0.8f, false),
+        ("#FFF6D6", 0.5f, true), ("#FF3B30", 0.5f, true), ("#1C1E24", 0.2f, false), ("#FFFFFF", 0.6f, false),
+    };
+
+    static Texture2D SaveTexture(string name, int size, Func<int, int, Color> pixel, bool srgb, FilterMode filter)
+    {
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false, !srgb);
+        var pixels = new Color[size * size];
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+            pixels[y * size + x] = pixel(x, y);
+        tex.SetPixels(pixels);
+        string path = $"{MatDir}/{name}.png";
+        File.WriteAllBytes(path, tex.EncodeToPNG());
+        Object.DestroyImmediate(tex);
+
+        AssetDatabase.ImportAsset(path);
+        var importer = (TextureImporter)AssetImporter.GetAtPath(path);
+        importer.textureType = TextureImporterType.Default;
+        importer.sRGBTexture = srgb;
+        importer.mipmapEnabled = false;
+        importer.filterMode = filter;
+        importer.wrapMode = TextureWrapMode.Clamp;
+        importer.alphaIsTransparency = filter != FilterMode.Point;
+        importer.textureCompression = TextureImporterCompression.Uncompressed;
+        importer.SaveAndReimport();
+        return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
     }
 
     static Material SaveMaterial(Material fresh, string name)
@@ -434,6 +510,91 @@ public static class GameAssetGenerator
 
     static Mesh RoundedRectFill(float w, float l, float r, float y = 0f) => FlatPolygons(new[] { RoundedRectOutline(w, l, r) }, y);
 
+    /// Convex polygons (clockwise from above, in x/z) raised into prisms from y0 to y1: top caps plus outward walls.
+    static Mesh Extrude(IEnumerable<IList<Vector2>> polys, float y0, float y1)
+    {
+        var verts = new List<Vector3>();
+        var normals = new List<Vector3>();
+        var tris = new List<int>();
+        foreach (var poly in polys)
+        {
+            int start = verts.Count;
+            foreach (var p in poly)
+            {
+                verts.Add(new Vector3(p.x, y1, p.y));
+                normals.Add(Vector3.up);
+            }
+            for (int i = 1; i < poly.Count - 1; i++) tris.AddRange(new[] { start, start + i, start + i + 1 });
+
+            for (int i = 0; i < poly.Count; i++)
+            {
+                Vector2 a = poly[i], b = poly[(i + 1) % poly.Count], d = b - a;
+                var outward = new Vector3(-d.y, 0f, d.x).normalized;   // left of travel is outside for a clockwise outline
+                int w = verts.Count;
+                verts.AddRange(new[] { new Vector3(a.x, y0, a.y), new Vector3(a.x, y1, a.y), new Vector3(b.x, y1, b.y), new Vector3(b.x, y0, b.y) });
+                normals.AddRange(Enumerable.Repeat(outward, 4));
+                tris.AddRange(new[] { w + 3, w + 2, w + 1, w + 3, w + 1, w });
+            }
+        }
+        var mesh = new Mesh();
+        mesh.SetVertices(verts);
+        mesh.SetNormals(normals);
+        mesh.SetTriangles(tris, 0);
+        mesh.RecalculateBounds();
+        return mesh;
+    }
+
+    /// Upward-facing square of half-size `half` at height y, with 0..1 UVs.
+    static Mesh Quad(float half, float y)
+    {
+        var mesh = new Mesh();
+        mesh.SetVertices(new List<Vector3> { new Vector3(-half, y, -half), new Vector3(-half, y, half), new Vector3(half, y, half), new Vector3(half, y, -half) });
+        mesh.SetUVs(0, new List<Vector2> { new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f) });
+        mesh.SetNormals(Enumerable.Repeat(Vector3.up, 4).ToList());
+        mesh.SetTriangles(new[] { 0, 1, 2, 0, 2, 3 }, 0);
+        mesh.RecalculateBounds();
+        return mesh;
+    }
+
+    /// A low cone whose panels alternate between submesh 0 and 1 (umbrella canopy).
+    static Mesh StripedCone(int panels, float radius, float rimY, float apexY)
+    {
+        var verts = new List<Vector3>();
+        var stripes = new[] { new List<int>(), new List<int>() };
+        for (int i = 0; i < panels; i++)
+        {
+            float a0 = i * Mathf.PI * 2f / panels, a1 = (i + 1) * Mathf.PI * 2f / panels;
+            int start = verts.Count;
+            verts.Add(new Vector3(0f, apexY, 0f));
+            verts.Add(new Vector3(Mathf.Cos(a1) * radius, rimY, Mathf.Sin(a1) * radius));
+            verts.Add(new Vector3(Mathf.Cos(a0) * radius, rimY, Mathf.Sin(a0) * radius));
+            stripes[i % 2].AddRange(new[] { start, start + 1, start + 2 });
+        }
+        var mesh = new Mesh { subMeshCount = 2 };
+        mesh.SetVertices(verts);
+        mesh.SetTriangles(stripes[0], 0);
+        mesh.SetTriangles(stripes[1], 1);
+        mesh.RecalculateNormals();
+        mesh.RecalculateBounds();
+        return mesh;
+    }
+
+    /// A "V" pointing toward -z (toward the bays), as two convex arms, clockwise from above.
+    static Vector2[][] ChevronShape(float halfWidth, float rise, float thickness) => new[]
+    {
+        new[] { new Vector2(-halfWidth, rise / 2), new Vector2(-halfWidth, rise / 2 + thickness), new Vector2(0f, -rise / 2 + thickness), new Vector2(0f, -rise / 2) },
+        new[] { new Vector2(0f, -rise / 2), new Vector2(0f, -rise / 2 + thickness), new Vector2(halfWidth, rise / 2 + thickness), new Vector2(halfWidth, rise / 2) },
+    };
+
+    /// Copy of `mesh` whose every vertex samples one texel of the vehicle detail atlas.
+    static Mesh Tint(Mesh mesh, int texel)
+    {
+        var copy = Object.Instantiate(mesh);
+        var uv = new Vector2((texel % 4 + 0.5f) / 4f, (texel / 4 + 0.5f) / 4f);
+        copy.uv = Enumerable.Repeat(uv, copy.vertexCount).ToArray();
+        return copy;
+    }
+
     /// Builds raised strips along a centreline: top faces plus vertical side walls.
     class RibbonBuilder
     {
@@ -527,16 +688,27 @@ public static class GameAssetGenerator
         var root = new GameObject("Stickman");
         var anim = root.AddComponent<StickmanAnimator>();
 
+        // the crowd uses blob shadows instead of real-time ones: cheaper, and they never flicker
         var body = new GameObject("Body").transform;
         body.SetParent(root.transform, false);
         var bodyMesh = Combine("Stickman_Body", new[]
         {
-            Part(capsule, new Vector3(0f, 0.46f, 0f), Quaternion.identity, new Vector3(0.38f, 0.26f, 0.36f)),         // torso
-            Part(sphere, new Vector3(0f, 0.88f, 0.01f), Quaternion.identity, Vector3.one * 0.42f),                   // head
-            Part(capsule, new Vector3(-0.22f, 0.47f, 0f), Quaternion.Euler(0f, 0f, -14f), new Vector3(0.12f, 0.14f, 0.12f)),
-            Part(capsule, new Vector3(0.22f, 0.47f, 0f), Quaternion.Euler(0f, 0f, 14f), new Vector3(0.12f, 0.14f, 0.12f)),
+            Part(capsule, new Vector3(0f, 0.46f, 0f), Quaternion.identity, new Vector3(0.38f, 0.26f, 0.36f)),   // torso
+            Part(sphere, new Vector3(0f, 0.88f, 0.01f), Quaternion.identity, Vector3.one * 0.42f),             // chibi head
+            Part(RoundedBox(new Vector3(0.26f, 0.24f, 0.12f), 0.05f), new Vector3(0f, 0.5f, -0.17f)),          // backpack
         });
-        var bodyRenderer = MeshObject("BodyMesh", body, bodyMesh, m.toy);
+        var bodyRenderer = MeshObject("BodyMesh", body, bodyMesh, m.toy, false);
+
+        // stubby arms share a shoulder pivot; twisting it swings them in opposition
+        var arms = new GameObject("Arms").transform;
+        arms.SetParent(body, false);
+        arms.localPosition = new Vector3(0f, 0.55f, 0f);
+        var armMesh = Combine("Stickman_Arms", new[]
+        {
+            Part(capsule, new Vector3(-0.22f, -0.08f, 0f), Quaternion.Euler(0f, 0f, -14f), new Vector3(0.12f, 0.14f, 0.12f)),
+            Part(capsule, new Vector3(0.22f, -0.08f, 0f), Quaternion.Euler(0f, 0f, 14f), new Vector3(0.12f, 0.14f, 0.12f)),
+        });
+        var armRenderer = MeshObject("ArmsMesh", arms, armMesh, m.toy, false);
 
         // legs hang from a hip pivot so the animator can swing them
         var legMesh = Combine("Stickman_Leg", new[] { Part(capsule, new Vector3(0f, -0.12f, 0f), Quaternion.identity, new Vector3(0.14f, 0.12f, 0.14f)) });
@@ -545,28 +717,50 @@ public static class GameAssetGenerator
             var hip = new GameObject(name).transform;
             hip.SetParent(root.transform, false);
             hip.localPosition = new Vector3(x, 0.24f, 0f);
-            r = MeshObject("Mesh", hip, legMesh, m.toy);
+            r = MeshObject("Mesh", hip, legMesh, m.toy, false);
             return hip;
         }
 
+        MeshObject("BlobShadow", root.transform, SaveMesh(Quad(0.3f, 0.01f), "Stickman_BlobShadow"), m.blobShadow, false);
+
         anim.body = body;
+        anim.arms = arms;
         anim.leftLeg = Leg("LegL", -0.09f, out var leftRenderer);
         anim.rightLeg = Leg("LegR", 0.09f, out var rightRenderer);
-        anim.renderers = new Renderer[] { bodyRenderer, leftRenderer, rightRenderer };
+        anim.renderers = new Renderer[] { bodyRenderer, armRenderer, leftRenderer, rightRenderer };
         return SavePrefab(root, "Stickman_Prefab").GetComponent<StickmanAnimator>();
     }
 
-    static VehicleController BuildVehicle(VehicleType type, Mats m, TMP_FontAsset font, Material outlineFont)
+    /// One wheel for every vehicle: dark tire, glossy white hubcaps with a dark cross so the spin shows.
+    static Mesh BuildWheelMesh()
+    {
+        var cylinder = Primitive(PrimitiveType.Cylinder);
+        var spoke = RoundedBox(new Vector3(0.012f, 0.17f, 0.035f), 0.006f);
+        float r = VehicleSpecs.WheelRadius, halfWidth = 0.07f;
+        var axle = Quaternion.Euler(0f, 0f, 90f);   // the cylinder's Y axis becomes X
+        var parts = new List<CombineInstance> { Part(Tint(cylinder, TxTire), Vector3.zero, axle, new Vector3(2f * r, halfWidth, 2f * r)) };
+        foreach (float sx in new[] { -1f, 1f })
+        {
+            parts.Add(Part(Tint(cylinder, TxHubcap), new Vector3(sx * (halfWidth + 0.004f), 0f, 0f), axle, new Vector3(r * 1.15f, 0.006f, r * 1.15f)));
+            parts.Add(Part(Tint(spoke, TxDark), new Vector3(sx * (halfWidth + 0.012f), 0f, 0f), Quaternion.identity, Vector3.one));
+            parts.Add(Part(Tint(spoke, TxDark), new Vector3(sx * (halfWidth + 0.012f), 0f, 0f), Quaternion.Euler(90f, 0f, 0f), Vector3.one));
+        }
+        return Combine("Vehicle_Wheel", parts);
+    }
+
+    static VehicleController BuildVehicle(VehicleType type, Mats m, Mesh wheelMesh, Sprites s, TMP_FontAsset font, Material outlineFont)
     {
         string name = type.ToString();
         Vector3 size = VehicleSpecs.BodySize(type);
         float w = size.x, h = size.y, l = size.z;
-        float wheelR = 0.18f, chassisBottom = 0.12f, chassisTop = chassisBottom + h * 0.44f;
+        float wheelR = VehicleSpecs.WheelRadius, chassisBottom = 0.14f, chassisTop = chassisBottom + h * 0.4f;
+        float chassisY = (chassisBottom + chassisTop) / 2f;
         float cabinH = h - chassisTop;
         float cabinL = l * (type == VehicleType.Car ? 0.58f : type == VehicleType.Van ? 0.8f : 0.93f);
         float cabinZ = l * (type == VehicleType.Car ? -0.05f : type == VehicleType.Van ? 0.06f : 0f);
-        float cabinW = w * 0.88f;
-        var cabinCenter = new Vector3(0f, chassisTop + cabinH / 2f, cabinZ);
+        float cabinW = w * 0.86f, cabinR = 0.1f;
+        float cabinY = chassisTop + cabinH / 2f - 0.03f;   // the cabin box dips 6 cm into the chassis; its top is the roof at h
+        float axle = l / 2f - (type == VehicleType.Bus ? 0.55f : 0.38f);
 
         var root = new GameObject(name) { layer = VehicleLayer };
         var vc = root.AddComponent<VehicleController>();
@@ -579,69 +773,99 @@ public static class GameAssetGenerator
         var visual = new GameObject("Visual").transform;
         visual.SetParent(root.transform, false);
 
-        // painted body: chassis, cabin and mirrors
+        // painted body: low chassis, bevelled cabin, mirrors
         var mirror = RoundedBox(new Vector3(0.1f, 0.07f, 0.06f), 0.025f);
         var bodyParts = new List<CombineInstance>
         {
-            Part(RoundedBox(new Vector3(w, chassisTop - chassisBottom + 0.06f, l), 0.14f), new Vector3(0f, (chassisBottom + chassisTop) / 2f, 0f)),
-            Part(RoundedBox(new Vector3(cabinW, cabinH + 0.06f, cabinL), 0.12f), cabinCenter - Vector3.up * 0.03f),
+            Part(RoundedBox(new Vector3(w, chassisTop - chassisBottom + 0.06f, l), 0.12f), new Vector3(0f, chassisY, 0f)),
+            Part(RoundedBox(new Vector3(cabinW, cabinH + 0.06f, cabinL), cabinR), new Vector3(0f, cabinY, cabinZ)),
             Part(mirror, new Vector3(-(w / 2f + 0.03f), chassisTop + 0.05f, cabinZ + cabinL / 2f - 0.08f)),
             Part(mirror, new Vector3(w / 2f + 0.03f, chassisTop + 0.05f, cabinZ + cabinL / 2f - 0.08f)),
         };
 
-        // dark glass: a band slightly proud of the cabin reads as windshield + side windows; plus bumpers and the arrow's border
-        var arrowW = w * 0.56f;
-        var arrowL = Mathf.Min(cabinL * 0.78f, w * 0.95f);
-        var glassParts = new List<CombineInstance>
-        {
-            Part(RoundedBox(new Vector3(cabinW + 0.03f, cabinH * 0.5f, cabinL + 0.03f), 0.1f), cabinCenter + Vector3.down * 0.02f),
-            Part(RoundedBox(new Vector3(w * 0.9f, 0.08f, 0.06f), 0.03f), new Vector3(0f, 0.2f, l / 2f)),
-            Part(RoundedBox(new Vector3(w * 0.9f, 0.08f, 0.06f), 0.03f), new Vector3(0f, 0.2f, -l / 2f)),
-            Part(FlatPolygons(ArrowShape(arrowW * 1.24f, arrowL * 1.18f)), new Vector3(0f, h + 0.004f, cabinZ)),
-        };
+        // everything else samples the detail atlas, so it draws with one material
+        var cylinder = Primitive(PrimitiveType.Cylinder);
+        var details = new List<CombineInstance>();
+        void Detail(Mesh mesh, int texel, Vector3 pos, Quaternion rot, Vector3 scale) => details.Add(Part(Tint(mesh, texel), pos, rot, scale));
+        void Box(Vector3 boxSize, float radius, int texel, Vector3 pos) => Detail(RoundedBox(boxSize, radius), texel, pos, Quaternion.identity, Vector3.one);
 
-        // white trim: roof arrow, hubcaps, headlights
-        var hubcap = Primitive(PrimitiveType.Cylinder);
-        var trimParts = new List<CombineInstance>
-        {
-            Part(FlatPolygons(ArrowShape(arrowW, arrowL)), new Vector3(0f, h + 0.008f, cabinZ)),
-            Part(RoundedBox(new Vector3(0.18f, 0.08f, 0.04f), 0.03f), new Vector3(-w * 0.3f, chassisTop - 0.1f, l / 2f + 0.005f)),
-            Part(RoundedBox(new Vector3(0.18f, 0.08f, 0.04f), 0.03f), new Vector3(w * 0.3f, chassisTop - 0.1f, l / 2f + 0.005f)),
-        };
+        // dark glass: windshield, rear window, side strips split evenly (1 per side on a car, 2 on a van, 4 on a bus)
+        float glassY = cabinY + 0.02f, glassH = cabinH * 0.52f;
+        Box(new Vector3(cabinW - 2f * cabinR, glassH * 1.05f, 0.02f), 0.008f, TxGlass, new Vector3(0f, glassY, cabinZ + cabinL / 2f + 0.004f));
+        Box(new Vector3(cabinW - 2f * cabinR, glassH, 0.02f), 0.008f, TxGlass, new Vector3(0f, glassY, cabinZ - cabinL / 2f - 0.004f));
+        int panes = type == VehicleType.Car ? 1 : type == VehicleType.Van ? 2 : 4;
+        float runStart = cabinZ - cabinL / 2f + cabinR + 0.05f, run = cabinL - 2f * cabinR - 0.1f, gap = 0.06f;
+        float paneL = (run - gap * (panes - 1)) / panes;
+        foreach (float sx in new[] { -1f, 1f })
+            for (int i = 0; i < panes; i++)
+                Box(new Vector3(0.02f, glassH, paneL), 0.008f, TxGlass, new Vector3(sx * (cabinW / 2f + 0.004f), glassY, runStart + paneL / 2f + i * (paneL + gap)));
 
-        var tireParts = new List<CombineInstance>();
-        float axle = l / 2f - (type == VehicleType.Bus ? 0.55f : 0.38f);
+        // nose: dark grille with chrome bars and warm headlights; tail: red lights; chrome bumpers at both ends
+        Box(new Vector3(w * 0.46f, 0.12f, 0.04f), 0.02f, TxDark, new Vector3(0f, chassisY - 0.01f, l / 2f + 0.005f));
+        foreach (float dy in new[] { -0.035f, 0.015f })
+            Box(new Vector3(w * 0.42f, 0.018f, 0.03f), 0.008f, TxChrome, new Vector3(0f, chassisY + dy, l / 2f + 0.02f));
+        foreach (float sx in new[] { -1f, 1f })
+        {
+            Box(new Vector3(0.15f, 0.08f, 0.04f), 0.03f, TxHeadlight, new Vector3(sx * w * 0.34f, chassisY + 0.01f, l / 2f + 0.008f));
+            Box(new Vector3(0.15f, 0.07f, 0.04f), 0.025f, TxTaillight, new Vector3(sx * w * 0.34f, chassisY + 0.02f, -l / 2f - 0.008f));
+        }
+        foreach (float sz in new[] { -1f, 1f })
+            Box(new Vector3(w * 0.94f, 0.09f, 0.08f), 0.035f, TxChrome, new Vector3(0f, chassisBottom + 0.02f, sz * (l / 2f + 0.015f)));
+
+        // wheel wells: dark discs on the body sides that show as arches around each tire
         foreach (float sx in new[] { -1f, 1f })
         foreach (float sz in new[] { -1f, 1f })
-        {
-            var wheelPos = new Vector3(sx * (w / 2f - 0.07f), wheelR, sz * axle);
-            tireParts.Add(Part(hubcap, wheelPos, Quaternion.Euler(0f, 0f, 90f), new Vector3(wheelR * 2f, 0.08f, wheelR * 2f)));
-            trimParts.Add(Part(hubcap, wheelPos + Vector3.right * sx * 0.085f, Quaternion.Euler(0f, 0f, 90f), new Vector3(wheelR, 0.01f, wheelR)));
-        }
+            Detail(cylinder, TxDark, new Vector3(sx * (w / 2f + 0.003f), wheelR - 0.02f, sz * axle), Quaternion.Euler(0f, 0f, 90f), new Vector3(0.5f, 0.01f, 0.5f));
+
+        // raised roof arrow (shaft + head) on a slightly larger navy backing
+        float arrowW = w * 0.56f, arrowL = Mathf.Min(cabinL * 0.78f, w * 0.95f);
+        Detail(Extrude(ArrowShape(arrowW * 1.24f, arrowL * 1.18f), h - 0.01f, h + 0.02f), TxDark, new Vector3(0f, 0f, cabinZ), Quaternion.identity, Vector3.one);
+        Detail(Extrude(ArrowShape(arrowW, arrowL), h - 0.01f, h + 0.03f), TxWhite, new Vector3(0f, 0f, cabinZ), Quaternion.identity, Vector3.one);
 
         vc.bodyRenderer = MeshObject("Body", visual, Combine($"{name}_Body", bodyParts), m.toy);
-        MeshObject("Glass", visual, Combine($"{name}_Glass", glassParts), m.glass);
-        MeshObject("Tires", visual, Combine($"{name}_Tires", tireParts), m.rubber);
-        MeshObject("Trim", visual, Combine($"{name}_Trim", trimParts), m.white);
+        MeshObject("Details", visual, Combine($"{name}_Details", details), m.details, false);
 
-        var counterGo = new GameObject("Counter");
-        counterGo.transform.SetParent(root.transform, false);
-        counterGo.transform.localPosition = new Vector3(0f, h + 0.8f, 0f);
-        var counter = counterGo.AddComponent<TextMeshPro>();
-        counter.font = font;
-        counter.fontSharedMaterial = outlineFont;
-        counter.text = "0/0";
-        counter.fontSize = 4.5f;
-        counter.fontStyle = FontStyles.Bold;
-        counter.alignment = TextAlignmentOptions.Center;
-        counter.textWrappingMode = TextWrappingModes.NoWrap;
-        counter.rectTransform.sizeDelta = new Vector2(2f, 1f);
-        counterGo.SetActive(false);
+        // four separate wheels so they can roll
+        vc.wheels = new Transform[4];
+        int k = 0;
+        foreach (float sz in new[] { 1f, -1f })
+        foreach (float sx in new[] { -1f, 1f })
+        {
+            var wheel = MeshObject($"Wheel_{(sz > 0f ? "F" : "R")}{(sx < 0f ? "L" : "R")}", visual, wheelMesh, m.details, false);
+            wheel.transform.localPosition = new Vector3(sx * (w / 2f - 0.05f), wheelR, sz * axle);   // tread just proud of the body side
+            vc.wheels[k++] = wheel.transform;
+        }
 
         vc.visual = visual;
         vc.box = box;
-        vc.counter = counter;
+        vc.seatCounter = BuildSeatCounter(root.transform, s, font, outlineFont);
         return SavePrefab(root, $"{name}_Prefab").GetComponent<VehicleController>();
+    }
+
+    /// World-space pill over a vehicle: white rim, vehicle-colored face, outlined count of empty seats.
+    static SeatCounterUI BuildSeatCounter(Transform parent, Sprites s, TMP_FontAsset font, Material outlineFont)
+    {
+        var go = new GameObject("SeatCounter", typeof(RectTransform), typeof(Canvas));
+        var rt = (RectTransform)go.transform;
+        rt.SetParent(parent, false);
+        rt.sizeDelta = new Vector2(140f, 90f);
+        rt.localPosition = new Vector3(0f, 1.45f, 0f);
+        rt.localScale = Vector3.one * 0.01f;   // one canvas unit is a centimetre
+        var canvas = go.GetComponent<Canvas>();
+        canvas.renderMode = RenderMode.WorldSpace;
+        canvas.sortingOrder = 5;
+
+        var counter = go.AddComponent<SeatCounterUI>();
+        counter.badge = NewRect("Badge", rt);
+        Place(counter.badge, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(130f, 78f));
+        var rim = NewImage("Rim", counter.badge, s.rounded, Color.white, 1.25f);
+        Stretch(rim.rectTransform);
+        counter.pill = NewImage("Pill", counter.badge, s.rounded, Color.white, 1.4f);
+        Stretch(counter.pill.rectTransform, 7f, 7f, 7f, 7f);
+        counter.label = NewText("EmptySeats", counter.badge, "4", 58f, Color.white, font, outlineFont);
+        Stretch(counter.label.rectTransform);
+        go.SetActive(false);
+        return counter;
     }
 
     static ParticleSystem BuildConfetti(Mats m)
@@ -729,6 +953,49 @@ public static class GameAssetGenerator
         return SavePrefab(go, "Impact_FX").GetComponent<ParticleSystem>();
     }
 
+    /// Low puff of soft grey balls that roll out along the ground when a vehicle brakes or pulls away.
+    static ParticleSystem BuildDust(Mats m)
+    {
+        var go = new GameObject("Dust_FX");
+        var ps = go.AddComponent<ParticleSystem>();
+        ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+        var main = ps.main;
+        main.duration = 0.4f;
+        main.loop = false;
+        main.playOnAwake = true;
+        main.startLifetime = new ParticleSystem.MinMaxCurve(0.35f, 0.6f);
+        main.startSpeed = new ParticleSystem.MinMaxCurve(0.5f, 1.4f);
+        main.startSize = new ParticleSystem.MinMaxCurve(0.16f, 0.3f);
+        main.startColor = new ParticleSystem.MinMaxGradient(Hex("#E6EAF2"), Hex("#C9D0DD"));
+        main.gravityModifier = -0.1f;   // drifts up a little
+        main.maxParticles = 20;
+        main.stopAction = ParticleSystemStopAction.Destroy;
+
+        var emission = ps.emission;
+        emission.rateOverTime = 0f;
+        emission.SetBursts(new[] { new ParticleSystem.Burst(0f, (short)10) });
+
+        var shape = ps.shape;
+        shape.shapeType = ParticleSystemShapeType.Circle;
+        shape.radius = 0.35f;
+        shape.rotation = new Vector3(90f, 0f, 0f);   // flat on the ground, puffing outward
+
+        var sizeOverLife = ps.sizeOverLifetime;
+        sizeOverLife.enabled = true;
+        sizeOverLife.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(new Keyframe(0f, 0.6f), new Keyframe(0.25f, 1f), new Keyframe(1f, 0f)));
+
+        var drag = ps.limitVelocityOverLifetime;
+        drag.enabled = true;
+        drag.drag = 2f;
+
+        var r = go.GetComponent<ParticleSystemRenderer>();
+        r.sharedMaterial = m.particles;
+        r.renderMode = ParticleSystemRenderMode.Mesh;
+        r.mesh = Primitive(PrimitiveType.Sphere);
+        return SavePrefab(go, "Dust_FX").GetComponent<ParticleSystem>();
+    }
+
     // ------------------------------------------------------------------ environment
 
     // The queue winds round an oval island and ends, heading down, at the boarding gate.
@@ -771,21 +1038,80 @@ public static class GameAssetGenerator
         var border = MeshObject("LotBorder", root.transform, SaveMesh(RoundedRectRing(Board.Cols * Board.Cell + 0.4f, Board.Rows * Board.Cell + 0.4f, 0.35f, 0.08f, 0.006f), "Arena_LotBorder"), m.gridLine, false);
         border.transform.localPosition = new Vector3(0f, 0f, lotMidZ);
         var dashes = new List<IList<Vector2>>();
-        for (float x = -9f; x <= 9f; x += 1.3f) dashes.Add(Rect2(x, Board.ExitLaneZ, 0.6f, 0.08f));
+        for (float x = -9f; x <= 9f; x += 1.3f)
+            if (Mathf.Abs(x) > 1.1f) dashes.Add(Rect2(x, Board.ExitLaneZ, 0.6f, 0.08f));   // the gate chevrons sit in the middle
         MeshObject("LaneDashes", root.transform, SaveMesh(FlatPolygons(dashes, 0.025f), "Arena_LaneDashes"), m.marking, false);
 
         BuildBays(root.transform, m, font);
         BuildTrack(root.transform, m);
 
-        // island with toy trees
+        // island and plaza greenery: toy palms and round bushes
         Block("Island", cylinder, m.grass, new Vector3(0f, 0.07f, 10.35f), new Vector3(6.2f, 0.07f, 1.9f));
-        foreach (float x in new[] { -2.2f, 0f, 2.2f })
+        var (trunkMesh, frondMesh) = PalmMeshes();
+        var bushMesh = Combine("Arena_Bush", new[]
         {
-            Block("Trunk", cylinder, m.trunk, new Vector3(x, 0.3f, 10.35f), new Vector3(0.14f, 0.17f, 0.14f), true);
-            Block("Crown", sphere, m.leaf, new Vector3(x, 0.72f, 10.35f), new Vector3(0.75f, 0.68f, 0.75f), true);
+            Part(sphere, new Vector3(0f, 0.2f, 0f), Quaternion.identity, new Vector3(0.5f, 0.38f, 0.5f)),
+            Part(sphere, new Vector3(0.22f, 0.15f, 0.08f), Quaternion.identity, Vector3.one * 0.34f),
+            Part(sphere, new Vector3(-0.18f, 0.14f, -0.1f), Quaternion.identity, Vector3.one * 0.3f),
+        });
+        void Palm(Vector3 pos, float yaw, float scale)
+        {
+            var palm = new GameObject("Palm").transform;
+            palm.SetParent(root.transform, false);
+            palm.localPosition = pos;
+            palm.localRotation = Quaternion.Euler(0f, yaw, 0f);
+            palm.localScale = Vector3.one * scale;
+            MeshObject("Trunk", palm, trunkMesh, m.trunk);
+            MeshObject("Fronds", palm, frondMesh, m.leaf);
         }
-        foreach (float x in new[] { -1.1f, 1.1f })
-            Block("Bush", sphere, m.leaf, new Vector3(x, 0.24f, 10.2f), new Vector3(0.5f, 0.36f, 0.5f), true);
+        void Bush(Vector3 pos, float scale)
+        {
+            var bush = MeshObject("Bush", root.transform, bushMesh, m.leaf);
+            bush.transform.localPosition = pos;
+            bush.transform.localScale = Vector3.one * scale;
+        }
+        Palm(new Vector3(-2.1f, 0.12f, 10.4f), 20f, 0.9f);
+        Palm(new Vector3(2.1f, 0.12f, 10.3f), 200f, 0.9f);
+        Palm(new Vector3(-6.6f, 0f, 12.3f), 75f, 1f);
+        Palm(new Vector3(6.6f, 0f, 12.3f), 250f, 1f);
+        Bush(new Vector3(0f, 0.12f, 10.35f), 1.2f);
+        foreach (float sx in new[] { -1f, 1f })
+        {
+            Bush(new Vector3(sx * 1.0f, 0.12f, 10.2f), 0.8f);
+            Bush(new Vector3(sx * 2.85f, 0.12f, 10.35f), 0.7f);
+            Bush(new Vector3(sx * 6.3f, 0f, 9.8f), 1f);
+            Bush(new Vector3(sx * 6.0f, 0f, 6.35f), 0.8f);
+        }
+
+        // striped beach umbrellas between the gate and the shelters
+        var canopy = SaveMesh(StripedCone(10, 0.62f, 0.92f, 1.17f), "Umbrella_Canopy");
+        var pole = Combine("Umbrella_Pole", new[]
+        {
+            Part(cylinder, new Vector3(0f, 0.55f, 0f), Quaternion.identity, new Vector3(0.05f, 0.55f, 0.05f)),
+            Part(sphere, new Vector3(0f, 1.2f, 0f), Quaternion.identity, Vector3.one * 0.08f),
+        });
+        foreach (float sx in new[] { -1f, 1f })
+        {
+            var umbrella = new GameObject("BeachUmbrella").transform;
+            umbrella.SetParent(root.transform, false);
+            umbrella.localPosition = new Vector3(sx * 2.75f, 0f, 6.6f);
+            umbrella.localRotation = Quaternion.Euler(0f, sx * 18f, 0f);
+            MeshObject("Pole", umbrella, pole, m.white);
+            MeshObject("Canopy", umbrella, canopy, m.white).sharedMaterials = new[] { m.white, sx < 0f ? m.signBlue : m.coral };
+        }
+
+        // glowing chevrons on the strip lead from the gate down to the bays (z 5.3, not 5.5, so the curb doesn't cover the first)
+        var chevronMesh = SaveMesh(FlatPolygons(ChevronShape(0.38f, 0.28f, 0.13f)), "Arena_Chevron");
+        var chevrons = new GameObject("GateChevrons").transform;
+        chevrons.SetParent(root.transform, false);
+        chevrons.localPosition = new Vector3(0f, 0.02f, 5.3f);
+        var pulse = chevrons.gameObject.AddComponent<ChevronPulse>();
+        pulse.chevrons = new Renderer[3];
+        for (int i = 0; i < 3; i++)
+        {
+            pulse.chevrons[i] = MeshObject($"Chevron_{i}", chevrons, chevronMesh, m.chevron, false);
+            pulse.chevrons[i].transform.localPosition = new Vector3(0f, 0f, 0.3f - i * 0.3f);
+        }
 
         BuildShelters(root.transform, m, font);
 
@@ -796,11 +1122,43 @@ public static class GameAssetGenerator
         Block("GatePostR", post, m.white, new Vector3(1.25f, 0.4f, 6.25f), Vector3.one, true);
         Block("GateBar", bar, m.yellow, new Vector3(0f, 0.86f, 6.25f), Vector3.one, true);
 
-        // bays pulse and punch at runtime, so only the rest of the scenery is batched
+        // bays and chevrons animate at runtime, so only the rest of the scenery is batched
+        static bool Animated(Transform t)
+        {
+            for (; t != null; t = t.parent)
+                if (t.name == "ParkingBays" || t.name == "GateChevrons") return true;
+            return false;
+        }
         foreach (Transform child in root.GetComponentsInChildren<Transform>())
-            if (!child.name.StartsWith("Bay") && child.name != "ParkingBays" && child.parent?.name.StartsWith("Bay_") != true)
-                GameObjectUtility.SetStaticEditorFlags(child.gameObject, StaticEditorFlags.BatchingStatic);
+            if (!Animated(child)) GameObjectUtility.SetStaticEditorFlags(child.gameObject, StaticEditorFlags.BatchingStatic);
         return SavePrefab(root, "Environment_Arena");
+    }
+
+    /// Palm trunk (stacked, leaning rings plus coconuts) and crown (drooping fronds), modelled at the origin.
+    static (Mesh trunk, Mesh fronds) PalmMeshes()
+    {
+        var cylinder = Primitive(PrimitiveType.Cylinder);
+        var sphere = Primitive(PrimitiveType.Sphere);
+        var trunk = new List<CombineInstance>();
+        Vector3 top = Vector3.zero;
+        for (int k = 0; k < 6; k++)
+        {
+            float r = 0.11f - k * 0.008f;
+            top = new Vector3(0.012f * k * k, 0.12f + k * 0.21f, 0f);
+            trunk.Add(Part(cylinder, top, Quaternion.Euler(0f, 0f, -3f * k), new Vector3(2f * r, 0.115f, 2f * r)));
+        }
+        Vector3 crown = top + Vector3.up * 0.14f;
+        foreach (float a in new[] { 0f, 120f, 240f })
+            trunk.Add(Part(sphere, crown + Quaternion.Euler(0f, a, 0f) * new Vector3(0.08f, -0.07f, 0f), Quaternion.identity, Vector3.one * 0.11f));
+
+        var leaf = RoundedBox(new Vector3(0.22f, 0.04f, 0.8f), 0.02f);
+        var fronds = new List<CombineInstance> { Part(sphere, crown, Quaternion.identity, new Vector3(0.24f, 0.14f, 0.24f)) };
+        for (int i = 0; i < 7; i++)
+        {
+            var q = Quaternion.Euler(0f, i * 360f / 7f, 0f) * Quaternion.Euler(24f, 0f, 0f);   // each frond droops outward
+            fronds.Add(Part(leaf, crown + q * new Vector3(0f, 0f, 0.38f), q, Vector3.one));
+        }
+        return (Combine("Palm_Trunk", trunk), Combine("Palm_Fronds", fronds));
     }
 
     static void BuildBays(Transform parent, Mats m, TMP_FontAsset font)
@@ -823,27 +1181,22 @@ public static class GameAssetGenerator
 
             MeshObject("Fill", bay.transform, fill, m.bayFill, false).transform.localPosition = Vector3.up * 0.022f;
             MeshObject("Outline", bay.transform, ring, m.marking, false).transform.localPosition = Vector3.up * 0.026f;
-            if (i == 0)
-            {
-                var g = MeshObject("Glow", bay.transform, glow, m.marking, false);
-                g.transform.localPosition = Vector3.up * 0.024f;
-            }
-            if (i == 0 || i >= 5)
-            {
-                var labelGo = new GameObject("Label");
-                labelGo.transform.SetParent(bay.transform, false);
-                labelGo.transform.localPosition = new Vector3(0f, 0.03f, 0f);
-                labelGo.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-                var label = labelGo.AddComponent<TextMeshPro>();
-                label.font = font;
-                label.text = i == 0 ? "VIP" : "+";
-                label.fontSize = i == 0 ? 5.5f : 11f;
-                label.fontStyle = FontStyles.Bold;
-                label.color = i == 0 ? Hex("#F5B82E") : Hex("#7BE3BD");
-                label.alignment = TextAlignmentOptions.Center;
-                label.textWrappingMode = TextWrappingModes.NoWrap;
-                label.rectTransform.sizeDelta = new Vector2(1.4f, 1.4f);
-            }
+            // every bay gets a glow and a label so the slot data is complete; the slot manager hides what isn't in use
+            var g = MeshObject("Glow", bay.transform, glow, m.marking, false);
+            g.transform.localPosition = Vector3.up * 0.024f;
+            var labelGo = new GameObject("Label");
+            labelGo.transform.SetParent(bay.transform, false);
+            labelGo.transform.localPosition = new Vector3(0f, 0.03f, 0f);
+            labelGo.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            var label = labelGo.AddComponent<TextMeshPro>();
+            label.font = font;
+            label.text = i == 0 ? "VIP" : "+";
+            label.fontSize = i == 0 ? 5.5f : 11f;
+            label.fontStyle = FontStyles.Bold;
+            label.color = i == 0 ? Hex("#F5B82E") : Hex("#7BE3BD");
+            label.alignment = TextAlignmentOptions.Center;
+            label.textWrappingMode = TextWrappingModes.NoWrap;
+            label.rectTransform.sizeDelta = new Vector2(1.4f, 1.4f);
         }
     }
 
@@ -913,31 +1266,19 @@ public static class GameAssetGenerator
 
     // ------------------------------------------------------------------ levels
 
-    struct LevelSpec
+    /// Generates levels 1..30 with the runtime generator, re-checks each with the headless solver and saves them
+    /// to Resources/Levels; later levels are generated in game from the same seeds.
+    static void BakeLevels()
     {
-        public int vehicles, colors, window, seed;
-        public float car, van, up;            // bus = 1 - car - van; up = share of vehicles facing the bays
-    }
-
-    static readonly LevelSpec[] Specs =
-    {
-        new LevelSpec { vehicles = 8, colors = 3, window = 1, seed = 11, car = 0.7f, van = 0.3f, up = 0.75f },
-        new LevelSpec { vehicles = 18, colors = 6, window = 2, seed = 22, car = 0.55f, van = 0.3f, up = 0.4f },
-        new LevelSpec { vehicles = 21, colors = 6, window = 2, seed = 33, car = 0.5f, van = 0.3f, up = 0.35f },
-        new LevelSpec { vehicles = 24, colors = 7, window = 3, seed = 44, car = 0.5f, van = 0.3f, up = 0.3f },
-        new LevelSpec { vehicles = 26, colors = 8, window = 3, seed = 55, car = 0.55f, van = 0.3f, up = 0.3f },
-    };
-
-    static LevelData[] BuildLevels()
-    {
-        var levels = new LevelData[Specs.Length];
-        for (int i = 0; i < Specs.Length; i++)
+        for (int n = 1; n <= BakedLevelCount; n++)
         {
-            var level = GenerateLevel(i + 1, Specs[i]);
-            levels[i] = SaveAsset(level, $"{LevelDir}/Level_{i + 1:00}.asset");
-            Debug.Log($"[BusJam] Level {i + 1}: {level.vehicles.Count} vehicles, {level.passengers.Count} passengers, solvable");
+            var level = ProceduralLevelGenerator.GenerateLevel(n);
+            if (!ProceduralLevelGenerator.VerifyLevelSolvable(level)) throw new Exception($"[BusJam] Level {n} failed the solvability check");
+            int colors = level.vehicles.Select(v => v.color).Distinct().Count();
+            int buses = level.vehicles.Count(v => v.type == VehicleType.Bus);
+            SaveAsset(level, $"{LevelDir}/Level_{n:00}.asset");
+            Debug.Log($"[BusJam] Level {n}: {level.vehicles.Count} vehicles ({buses} buses), {colors} colors, {level.passengers.Count} passengers, solvable");
         }
-        return levels;
     }
 
     static T SaveAsset<T>(T fresh, string path) where T : Object
@@ -953,133 +1294,6 @@ public static class GameAssetGenerator
         Object.DestroyImmediate(fresh);
         EditorUtility.SetDirty(existing);
         return existing;
-    }
-
-    /// Packs random vehicles while the lot stays clearable, colors them, then queues passengers in
-    /// clearing order, shuffled within small windows. Rejects any layout the rules simulation can't win.
-    static LevelData GenerateLevel(int number, LevelSpec spec)
-    {
-        for (int attempt = 0; attempt < 300; attempt++)
-        {
-            var rng = new System.Random(spec.seed * 1000 + attempt);
-            var placed = new List<LevelData.VehicleEntry>();
-            for (int tries = 0; tries < 5000 && placed.Count < spec.vehicles; tries++)
-            {
-                double roll = rng.NextDouble();
-                var e = new LevelData.VehicleEntry
-                {
-                    type = roll < spec.car ? VehicleType.Car : roll < spec.car + spec.van ? VehicleType.Van : VehicleType.Bus,
-                    heading = rng.NextDouble() < spec.up ? Heading.Up : (Heading)(1 + rng.Next(3)),
-                };
-                var size = e.Size;
-                int cx = rng.Next(0, Board.Cols - size.x + 1), cy = rng.Next(0, Board.Rows - size.y + 1);
-                if (size.x == 2) cx &= ~1; else cy &= ~1;   // even cells keep columns and rows tidy
-                e.cell = new Vector2Int(cx, cy);
-                var rect = new RectInt(e.cell, size);
-                if (placed.Any(o => new RectInt(o.cell, o.Size).Overlaps(rect))) continue;
-                placed.Add(e);
-                if (ExitOrder(placed, null) == null) placed.RemoveAt(placed.Count - 1);
-            }
-            if (placed.Count < spec.vehicles) continue;
-
-            var order = ExitOrder(placed, rng);
-            var palette = Enumerable.Range(0, 9).Select(i => (VehicleColor)i).OrderBy(_ => rng.Next()).Take(spec.colors).ToList();
-            var colorSlots = Enumerable.Range(0, order.Count).OrderBy(_ => rng.Next()).ToList();
-            for (int i = 0; i < order.Count; i++)
-            {
-                var v = order[colorSlots[i]];
-                v.color = i < palette.Count ? palette[i] : palette[rng.Next(palette.Count)];   // every color appears
-                order[colorSlots[i]] = v;
-            }
-
-            var level = ScriptableObject.CreateInstance<LevelData>();
-            level.levelNumber = number;
-            level.vehicles = order;
-            for (int i = 0; i < order.Count; i += spec.window)
-            {
-                var chunk = new List<VehicleColor>();
-                for (int k = i; k < Mathf.Min(i + spec.window, order.Count); k++)
-                    chunk.AddRange(Enumerable.Repeat(order[k].color, VehicleSpecs.Capacity(order[k].type)));
-                level.passengers.AddRange(chunk.OrderBy(_ => rng.Next()));
-            }
-
-            if (level.SeatsMatchPassengers() && Simulate(level, 4)) return level;
-            Object.DestroyImmediate(level);
-        }
-        throw new Exception($"[BusJam] Could not build a solvable level {number}; change its spec or seed.");
-    }
-
-    static RectInt Sweep(LevelData.VehicleEntry v)
-    {
-        var s = v.Size;
-        var c = v.cell;
-        switch (v.heading)
-        {
-            case Heading.Up: return new RectInt(c.x, c.y + s.y, s.x, Board.Rows - c.y - s.y);
-            case Heading.Down: return new RectInt(c.x, 0, s.x, c.y);
-            case Heading.Right: return new RectInt(c.x + s.x, c.y, Board.Cols - c.x - s.x, s.y);
-            default: return new RectInt(0, c.y, c.x, s.y);
-        }
-    }
-
-    /// True when nothing in `lot` (other than v) stands between v and the lot edge it faces.
-    static bool PathClear(LevelData.VehicleEntry v, IEnumerable<LevelData.VehicleEntry> lot)
-    {
-        var sweep = Sweep(v);
-        if (sweep.width == 0 || sweep.height == 0) return true;
-        foreach (var o in lot)
-            if (o.cell != v.cell && new RectInt(o.cell, o.Size).Overlaps(sweep)) return false;
-        return true;
-    }
-
-    /// One order that clears the lot (any clear vehicle can always go, so greedy finds one if any exists).
-    static List<LevelData.VehicleEntry> ExitOrder(List<LevelData.VehicleEntry> vehicles, System.Random rng)
-    {
-        var left = new List<LevelData.VehicleEntry>(vehicles);
-        var order = new List<LevelData.VehicleEntry>();
-        while (left.Count > 0)
-        {
-            var free = new List<int>();
-            for (int i = 0; i < left.Count; i++) if (PathClear(left[i], left)) free.Add(i);
-            if (free.Count == 0) return null;
-            int pick = rng == null ? free[0] : free[rng.Next(free.Count)];
-            order.Add(left[pick]);
-            left.RemoveAt(pick);
-        }
-        return order;
-    }
-
-    /// Plays the level by the game's rules: tap vehicles in list order whenever a bay is free; front-row
-    /// passengers board the fullest matching vehicle; full vehicles leave. True when everything clears.
-    static bool Simulate(LevelData level, int bays)
-    {
-        var lot = level.vehicles;
-        var queue = new List<VehicleColor>(level.passengers);
-        var parked = new List<(VehicleColor color, int free)>();
-        int next = 0;
-        while (true)
-        {
-            while (parked.Count < bays && next < lot.Count)
-            {
-                if (!PathClear(lot[next], lot.Skip(next))) return false;
-                parked.Add((lot[next].color, VehicleSpecs.Capacity(lot[next].type)));
-                next++;
-            }
-
-            bool boarded = false;
-            for (int i = 0; i < Mathf.Min(3, queue.Count) && !boarded; i++)
-            {
-                int best = -1;
-                for (int k = 0; k < parked.Count; k++)
-                    if (parked[k].color == queue[i] && (best < 0 || parked[k].free < parked[best].free)) best = k;
-                if (best < 0) continue;
-                queue.RemoveAt(i);
-                parked[best] = (parked[best].color, parked[best].free - 1);
-                if (parked[best].free == 0) parked.RemoveAt(best);
-                boarded = true;
-            }
-            if (!boarded) return next == lot.Count && parked.Count == 0 && queue.Count == 0;
-        }
     }
 
     // ------------------------------------------------------------------ UI sprites
@@ -1249,7 +1463,7 @@ public static class GameAssetGenerator
     // ------------------------------------------------------------------ scene & HUD
 
     static void BuildScene(GameObject arenaPrefab, StickmanAnimator stickman, VehicleController car, VehicleController van, VehicleController bus,
-        ParticleSystem confetti, ParticleSystem impact, LevelData[] levels, Sprites sprites, TMP_FontAsset font, Material outlineFont)
+        ParticleSystem confetti, ParticleSystem impact, ParticleSystem dust, Sprites sprites, TMP_FontAsset font, Material outlineFont)
     {
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         RenderSettings.ambientMode = AmbientMode.Flat;
@@ -1303,13 +1517,18 @@ public static class GameAssetGenerator
         queue.stickmanPrefab = stickman;
 
         var loader = new GameObject("LevelLoader").AddComponent<LevelLoader>();
-        loader.levels = levels;
         loader.carPrefab = car;
         loader.vanPrefab = van;
         loader.busPrefab = bus;
 
         var hud = BuildHud(sprites, font, outlineFont);
         new GameObject("EventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
+
+        var soundGo = new GameObject("SoundManager");
+        var audio = soundGo.AddComponent<AudioSource>();
+        audio.playOnAwake = false;
+        audio.spatialBlend = 0f;
+        soundGo.AddComponent<SoundManager>().source = audio;
 
         var gm = new GameObject("GameManager").AddComponent<GameManager>();
         gm.loader = loader;
@@ -1319,6 +1538,7 @@ public static class GameAssetGenerator
         gm.cam = cam;
         gm.confettiPrefab = confetti;
         gm.impactPrefab = impact;
+        gm.dustPrefab = dust;
 
         EditorSceneManager.SaveScene(scene, ScenePath);
     }
@@ -1517,14 +1737,43 @@ public static class GameAssetGenerator
         hud.retryButton = TextButton("RetryButton", loseCard, "Try Again", new Vector2(0f, -230f), new Vector2(660f, 150f), sky, skyLip, s, font, outlineFont, out _);
 
         // pause
-        hud.pausePanel = Popup("PausePanel", root, new Vector2(760f, 900f), s, out var pauseCard);
+        hud.pausePanel = Popup("PausePanel", root, new Vector2(760f, 1070f), s, out var pauseCard);
         var pauseTitle = NewText("Title", pauseCard, "Paused", 72f, Navy, font, null);
         Place(pauseTitle.rectTransform, new Vector2(0.5f, 1f), new Vector2(0f, -110f), new Vector2(700f, 100f));
-        hud.resumeButton = TextButton("ResumeButton", pauseCard, "Resume", new Vector2(0f, 90f), new Vector2(560f, 140f), green, greenLip, s, font, outlineFont, out _);
-        hud.pauseRestartButton = TextButton("RestartButton", pauseCard, "Restart", new Vector2(0f, -80f), new Vector2(560f, 140f), sky, skyLip, s, font, outlineFont, out _);
-        hud.soundButton = TextButton("SoundButton", pauseCard, "Sound: On", new Vector2(0f, -250f), new Vector2(560f, 140f), orange, orangeLip, s, font, outlineFont, out var soundLabel);
+        hud.resumeButton = TextButton("ResumeButton", pauseCard, "Resume", new Vector2(0f, 175f), new Vector2(560f, 140f), green, greenLip, s, font, outlineFont, out _);
+        hud.pauseRestartButton = TextButton("RestartButton", pauseCard, "Restart Level", new Vector2(0f, 5f), new Vector2(560f, 140f), sky, skyLip, s, font, outlineFont, out _);
+        hud.soundButton = TextButton("SoundButton", pauseCard, "Sound: On", new Vector2(0f, -165f), new Vector2(560f, 140f), orange, orangeLip, s, font, outlineFont, out var soundLabel);
         hud.soundLabel = soundLabel;
+        hud.hapticsButton = TextButton("HapticsButton", pauseCard, "Haptics: On", new Vector2(0f, -335f), new Vector2(560f, 140f), Hex("#A066F0"), Hex("#7443C4"), s, font, outlineFont, out var hapticsLabel);
+        hud.hapticsLabel = hapticsLabel;
 
         return hud;
+    }
+
+    // ------------------------------------------------------------------ wiring check
+
+    /// Fails the build if any serialized reference on this project's components, in the scene or in the given
+    /// prefabs, was left empty (prefab links, AudioSource, seat counters, HUD buttons and labels, bay parts).
+    static void ValidateWiring(params string[] prefabNames)
+    {
+        var problems = new List<string>();
+        int checkedCount = 0;
+        void Check(MonoBehaviour mb, string where)
+        {
+            if (mb == null || mb.GetType().Assembly != typeof(GameManager).Assembly) return;
+            checkedCount++;
+            var it = new SerializedObject(mb).GetIterator();
+            while (it.NextVisible(true))
+                if (it.propertyType == SerializedPropertyType.ObjectReference && it.objectReferenceValue == null)
+                    problems.Add($"{where} > {mb.GetType().Name}.{it.propertyPath}");
+        }
+        foreach (var mb in Object.FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include))
+            Check(mb, mb.gameObject.scene.name + "/" + mb.gameObject.name);
+        foreach (var name in prefabNames)   // loaded by path: opening the new scene unloads earlier prefab handles
+            foreach (var mb in AssetDatabase.LoadAssetAtPath<GameObject>($"{PrefabDir}/{name}.prefab").GetComponentsInChildren<MonoBehaviour>(true))
+                Check(mb, name + "/" + mb.gameObject.name);
+
+        if (problems.Count > 0) throw new Exception("[BusJam] Unwired references:\n" + string.Join("\n", problems));
+        Debug.Log($"[BusJam] Wiring check passed: {checkedCount} components, no empty references");
     }
 }
